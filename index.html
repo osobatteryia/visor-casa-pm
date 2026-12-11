@@ -52,9 +52,17 @@
   #ficha .baja { color:var(--alerta); font-weight:600; }
   #ayuda { position:fixed; right:12px; bottom:12px; background:rgba(255,255,255,.92); border:1px solid var(--borde); border-radius:10px;
            padding:8px 12px; font-size:12px; color:var(--suave); z-index:3; max-width:330px; }
-  #pad { position:fixed; right:18px; bottom:70px; display:none; grid-template-columns:repeat(3,52px); gap:6px; z-index:4; }
-  #pad button { height:52px; font-size:20px; background:rgba(255,255,255,.9); touch-action:none; }
-  #pad .v { visibility:hidden; }
+  /* stick analógico para caminar (Recorrer en pantallas táctiles): el dedo arrastra la perilla, más lejos = más rápido */
+  #joy { position:fixed; left:24px; bottom:24px; width:136px; height:136px; border-radius:50%; display:none; z-index:4; touch-action:none;
+         background:radial-gradient(circle, rgba(31,35,40,.10) 0 55%, rgba(31,35,40,.22) 56% 100%); border:2px solid rgba(255,255,255,.85);
+         box-shadow:0 3px 14px rgba(0,0,0,.25), inset 0 0 0 1px rgba(31,35,40,.15); -webkit-user-select:none; user-select:none; }
+  #joy::before, #joy::after { content:''; position:absolute; left:50%; top:50%; background:rgba(255,255,255,.55); transform:translate(-50%,-50%); }
+  #joy::before { width:2px; height:76%; } #joy::after { width:76%; height:2px; }
+  #joy-k { position:absolute; left:50%; top:50%; width:60px; height:60px; margin:-30px 0 0 -30px; border-radius:50%; z-index:1;
+           background:radial-gradient(circle at 38% 32%, #ffffff, #d9dee4 70%, #b9c1ca); box-shadow:0 3px 10px rgba(0,0,0,.35);
+           transition:transform .18s ease-out; }
+  #joy.activo #joy-k { transition:none; }
+  #joy.activo { border-color:var(--acento); }
   #sec-sim .estado { border-left:5px solid var(--c,#11804f); background:var(--fondo); padding:7px 10px; border-radius:6px; font-size:13px; margin-bottom:8px; }
   #sec-sim .estado b { color:var(--c,#11804f); }
   #sec-sim input[type=range] { width:100%; margin:4px 0 6px; accent-color:var(--acento); }
@@ -97,7 +105,7 @@
     #ayuda { display:none; }
     #ficha { top:8px; left:8px; right:8px; width:auto; max-height:40vh; overflow:auto; }
     #hud { top:8px; font-size:13px; max-width:94vw; white-space:normal; }
-    #pad { right:12px; bottom:76px; }
+    #joy { left:18px; bottom:84px; }
   }
   /* teléfono horizontal: panel angosto a la izquierda */
   @media (max-height: 500px) and (orientation: landscape) {
@@ -106,7 +114,7 @@
     .cabeza { padding:6px 10px; }
     #ayuda { display:none; }
     #ficha { top:6px; right:6px; width:240px; max-height:70vh; overflow:auto; }
-    #pad { right:12px; bottom:12px; }
+    #joy { left:22px; bottom:16px; }
   }
   @media (max-width: 700px), (max-height: 500px) and (orientation: landscape) {
     .solo-movil { display:inline-block; }
@@ -247,10 +255,7 @@
 <div id="hud"></div>
 <div id="ficha"><button class="x" id="ficha-x">✕</button><div id="ficha-c"></div></div>
 <div id="ayuda"></div>
-<div id="pad">
-  <button class="v"></button><button data-k="f">▲</button><button class="v"></button>
-  <button data-k="l">◀</button><button data-k="b">▼</button><button data-k="r">▶</button>
-</div>
+<div id="joy" title="Arrastra para caminar"><div id="joy-k"></div></div>
 <div id="lamina" hidden>
   <div class="barra"><button id="la-ant" title="Plano anterior">◀</button><span id="la-tit"></span><button id="la-sig" title="Plano siguiente">▶</button>
     <a id="la-desc" title="Descargar esta lámina" download>⬇</a><button id="la-x" title="Volver al modelo">✕</button></div>
@@ -704,12 +709,30 @@ addEventListener('keydown', e => {
   if (e.key === 'm' || e.key === 'M') ponerModo(modo === 'orbitar' ? 'recorrer' : 'orbitar');
 });
 addEventListener('keyup', e => { teclas[e.code] = false; });
-const pad = {};
-document.querySelectorAll('#pad [data-k]').forEach(b => {
-  const k = b.dataset.k;
-  b.addEventListener('pointerdown', e => { pad[k] = true; e.preventDefault(); });
-  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) b.addEventListener(ev, () => { pad[k] = false; });
-});
+// stick analógico: joy.x (derecha +) y joy.y (atrás +) entre -1 y 1, con zona muerta al centro
+const joy = { x: 0, y: 0, id: null };
+{
+  const base = $('joy'), k = $('joy-k');
+  const leer = e => {
+    const r = base.getBoundingClientRect(), R = r.width / 2, lim = R - 14;
+    let dx = e.clientX - (r.left + R), dy = e.clientY - (r.top + R);
+    const d = Math.hypot(dx, dy); if (d > lim) { dx *= lim / d; dy *= lim / d; }
+    k.style.transform = `translate(${dx}px,${dy}px)`;
+    const m = Math.hypot(dx, dy) / lim, esc = m < 0.12 ? 0 : (m - 0.12) / (0.88 * m);
+    joy.x = dx / lim * esc; joy.y = dy / lim * esc;
+  };
+  const soltar = e => {
+    if (e.pointerId !== joy.id) return;
+    joy.id = null; joy.x = joy.y = 0; k.style.transform = ''; base.classList.remove('activo');
+  };
+  base.addEventListener('pointerdown', e => {
+    if (joy.id !== null) return;
+    e.preventDefault(); base.setPointerCapture(e.pointerId); joy.id = e.pointerId; base.classList.add('activo'); leer(e);
+  });
+  base.addEventListener('pointermove', e => { if (e.pointerId === joy.id) leer(e); });
+  base.addEventListener('pointerup', soltar); base.addEventListener('pointercancel', soltar);
+  base.addEventListener('lostpointercapture', soltar);
+}
 
 let arrastre = null;
 lienzo.addEventListener('pointerdown', e => { if (!arrastre) arrastre = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; });
@@ -736,10 +759,10 @@ function ponerModo(m) {
   orbita.enabled = m === 'orbitar';
   $('hud').style.display = m === 'recorrer' ? 'block' : 'none';
   $('sec-puntos').style.display = m === 'recorrer' ? '' : 'none';
-  $('pad').style.display = m === 'recorrer' && TACTIL ? 'grid' : 'none';
+  $('joy').style.display = m === 'recorrer' && TACTIL ? 'block' : 'none';
   $('m-rapido').textContent = m === 'recorrer' ? 'Orbitar' : 'Recorrer';
   $('tacto').innerHTML = !TACTIL ? '' : m === 'recorrer'
-    ? 'En el teléfono: flechas en pantalla para caminar · arrastra un dedo para mirar · «Ir a» salta a cada recinto.'
+    ? 'En el teléfono: el stick camina (más lejos del centro, más rápido) · arrastra otro dedo en la pantalla para mirar · «Ir a» salta a cada recinto.'
     : 'En el teléfono: un dedo gira · dos dedos acercan y desplazan · toca un recinto para ver sus datos.';
   $('ayuda').innerHTML = m === 'recorrer'
     ? '<b>Recorrer</b>: W A S D o flechas para caminar · Shift corre · arrastra para mirar · teclas 1 / 2 cambian la opción · M vuelve a orbitar'
@@ -1873,12 +1896,14 @@ function cuadro() {
 }
 function recorrer(dt) {
   {
-    const f = (teclas.KeyW || teclas.ArrowUp || pad.f ? 1 : 0) - (teclas.KeyS || teclas.ArrowDown || pad.b ? 1 : 0);
-    const s = (teclas.KeyD || pad.r ? 1 : 0) - (teclas.KeyA || pad.l ? 1 : 0);
+    let f = (teclas.KeyW || teclas.ArrowUp ? 1 : 0) - (teclas.KeyS || teclas.ArrowDown ? 1 : 0);
+    let s = (teclas.KeyD ? 1 : 0) - (teclas.KeyA ? 1 : 0);
+    const ja = Math.hypot(joy.x, joy.y);                 // stick: dirección y velocidad (hasta 2,4 m/s)
+    if (ja) { f = -joy.y; s = joy.x; }
     const giro = (teclas.ArrowLeft ? 1 : 0) - (teclas.ArrowRight ? 1 : 0);
     yo.yaw += giro * 1.8 * dt;
     if (f || s) {
-      const v = (teclas.ShiftLeft || teclas.ShiftRight ? 3.0 : 1.4) * dt / Math.hypot(f, s);
+      const v = (ja ? 2.4 * Math.min(1, ja) : teclas.ShiftLeft || teclas.ShiftRight ? 3.0 : 1.4) * dt / Math.hypot(f, s);
       const sy = Math.sin(yo.yaw), cy = Math.cos(yo.yaw);
       mover((-sy * f + cy * s) * v, (-cy * f - sy * s) * v);
     }
