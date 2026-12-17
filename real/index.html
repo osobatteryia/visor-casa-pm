@@ -218,7 +218,7 @@
       <div class="fila"><span style="width:58px">Luz</span><select id="vr-luz" style="font:inherit"><option value="dia">Día</option><option value="atardecer">Atardecer</option></select>
         <span>Ocultar</span><input type="text" id="vr-oc" placeholder="ej.: P7" title="Puertas cuya hoja se esconde en esta vista (ids de los planos)" style="font:inherit;width:90px;padding:3px 5px;border:1px solid var(--borde);border-radius:6px"></div>
       <input type="text" id="vr-nom" maxlength="60" placeholder="Nombre de la vista" style="font:inherit;width:100%;margin-top:6px;padding:5px 6px;border:1px solid var(--borde);border-radius:6px;box-sizing:border-box">
-      <div class="botones" style="margin-top:6px"><button id="vr-nueva" class="pri">Guardar vista actual</button><button id="vr-camb" hidden>Guardar cambios</button>
+      <div class="botones" style="margin-top:6px"><button id="vr-nueva" class="pri">Guardar vista actual</button><button id="vr-camb" hidden>Guardar cambios</button><button id="vr-orig" hidden>Volver al original</button>
         <button id="vr-ren" hidden>Renombrar</button><button id="vr-del" hidden>Eliminar</button>
         <button id="vr-si" hidden style="background:var(--alerta);border-color:var(--alerta);color:#fff">Sí, eliminar</button><button id="vr-no" hidden>Cancelar</button></div>
       <div class="botones" style="margin-top:6px"><button id="vr-exp">Exportar vistas (.json)</button><button id="vr-imp">Importar vistas</button>
@@ -534,11 +534,27 @@ function vrB64d(t) { return JSON.parse(decodeURIComponent(escape(atob(t.replace(
   }
   misVistas = misVistas.filter(v => !v.archivo || enArchivo.has(v.id));
 }
-// la dirección de la página guarda a la vez las opciones (#op=) y mis vistas (#vr=)
+// ajustes de las vistas fijas de la ficha (cámara movida y «Guardar cambios»): clave "opción|id" ->
+// {de: cámara original sobre la que se hizo, datos: {cam, mira, fov, luz, ocultar, techo}, fecha}.
+// Navegador (localStorage), dirección (#va=…) y archivo (--vistas, ya aplicados en la ficha por visor3d.py).
+const CLAVE_VA = 'pm-visor3d-ajustes';
+let ajustes = {};
+{
+  let ls = null, hs = null;
+  try { ls = JSON.parse(localStorage.getItem(CLAVE_VA) || 'null'); } catch (e) {}
+  try { const m = location.hash.match(/va=([\w-]+)/); if (m) hs = vrB64d(m[1]); } catch (e) {}
+  ajustes = (ls && Object.keys(ls).length ? ls : null) || hs || ls || {};
+}
+function guardarAjustes() {
+  try { localStorage.setItem(CLAVE_VA, JSON.stringify(ajustes)); vrSinMemoria = false; } catch (e) { vrSinMemoria = true; }
+  escribirHash();
+}
+// la dirección de la página guarda a la vez las opciones (#op=), mis vistas (#vr=) y los ajustes (#va=)
 function escribirHash() {
   const partes = [];
   try { if (guardadas.length || borradas.length) partes.push('op=' + vrB64e({ lista: guardadas, borradas })); } catch (e) {}
   if (misVistas.length || vrBorradas.length) partes.push('vr=' + vrB64e({ lista: misVistas, borradas: vrBorradas }));
+  if (Object.keys(ajustes).length) partes.push('va=' + vrB64e(ajustes));
   try { history.replaceState(null, '', partes.length ? '#' + partes.join('&') : location.pathname + location.search); } catch (e) {}
 }
 function guardarMis() {
@@ -1477,7 +1493,16 @@ $('b-glb').onclick = () => {
 // {id, nombre, cam:[x,y,z], mira:[x,y,z], fov, luz, ocultar:[ids de puertas], opcion, variante, techo, cortes}
 const OCULTAS_RENDER = ['nombres', 'alertas', 'rasante', 'retiro', 'recorte', 'franjas', 'linea180', 'biblioteca'];
 const ESTILO = M.estilo || null;
-function vistasRender() { return opciones[actual].vistas_render || []; }
+const mismaCam = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, k) => Math.abs(x - b[k]) < 1e-3);
+function vistasRender() {      // las de la ficha, con el ajuste guardado si lo hay (y si la ficha no cambió debajo)
+  const o = opciones[actual];
+  return (o.vistas_render || []).map(v => {
+    const a = ajustes[claveOp(o) + '|' + v.id];
+    return a && mismaCam(a.de, v.cam)
+      ? { ...v, ...a.datos, ajustada: a.fecha || true, original: v } : v;
+  });
+}
+const esFija = v => !!v && !esMia(v) && vistasRender().some(x => x.id === v.id);
 function esMia(v) { return !!v && misVistas.includes(v); }
 function claveOp(o) { return o.archivo || o.nombre; }
 function misDeOpcion() { return misVistas.filter(v => v.opcion === claveOp(opciones[actual])); }
@@ -1489,14 +1514,16 @@ function ponerFov(f) {
 }
 function pintarRender() {
   const vs = vistasRender();
-  $('vr-b').innerHTML = vs.length ? vs.map((v, i) => `<button data-i="${i}" class="${vistaRender === v ? 'activo' : ''}">${v.id} · ${esc(v.nombre)}</button>`).join('')
+  $('vr-b').innerHTML = vs.length ? vs.map((v, i) => `<button data-i="${i}" class="${vistaRender && !esMia(vistaRender) && vistaRender.id === v.id ? 'activo' : ''}" title="${v.ajustada ? 'Cámara ajustada en este visor' : ''}">${v.id} · ${esc(v.nombre)}${v.ajustada ? ' <small>(ajustada)</small>' : ''}</button>`).join('')
     : '<small style="color:var(--suave)">Esta opción no tiene cámaras en su ficha.</small>';
   $('vr-mis').innerHTML = misVistas.length ? misVistas.map((v, i) => {
     const o = opciones.find(o => claveOp(o) === v.opcion);
     return `<button data-i="${i}" class="${vistaRender === v ? 'activo' : ''}" title="${esc(o ? o.nombre : v.opcion)}">${esc(v.nombre)}${o && o !== opciones[actual] ? ' <small>(' + esc(o.nombre.split('·')[0].trim()) + ')</small>' : ''}</button>`;
   }).join('') : '<small style="color:var(--suave)">Todavía no hay. Encuadra (orbitando o en Recorrer) y usa «Guardar vista actual».</small>';
-  const mia = esMia(vistaRender);
-  for (const id of ['vr-camb', 'vr-ren', 'vr-del']) $(id).hidden = !mia;
+  const mia = esMia(vistaRender), fija = esFija(vistaRender);
+  for (const id of ['vr-ren', 'vr-del']) $(id).hidden = !mia;
+  $('vr-camb').hidden = !(mia || fija);
+  $('vr-orig').hidden = !(fija && vistasRender().find(x => x.id === vistaRender.id)?.ajustada);
   for (const id of ['vr-si', 'vr-no']) $(id).hidden = true;
 }
 function verRender(v) {
@@ -1572,8 +1599,22 @@ $('vr-nueva').onclick = () => {
 };
 $('vr-nom').addEventListener('keydown', e => { if (e.key === 'Enter') (esMia(vistaRender) ? $('vr-ren') : $('vr-nueva')).click(); });
 $('vr-camb').onclick = () => {
-  const v = vistaRender; if (!esMia(v)) return;
+  const v = vistaRender;
+  if (esFija(v)) {
+    if (v2d) return msgV('Sal de la vista 2D para guardar la cámara.');
+    const o = opciones[actual], orig = (o.vistas_render || []).find(x => x.id === v.id), d = datosVista();
+    ajustes[claveOp(o) + '|' + v.id] = { de: orig.cam, fecha: d.fecha,
+      datos: { cam: d.cam, mira: d.mira, fov: d.fov, luz: d.luz, ocultar: d.ocultar, techo: d.techo } };
+    guardarAjustes(); vistaRender = vistasRender().find(x => x.id === v.id); pintarRender();
+    return msgV(`Cambios guardados en «${v.id} · ${v.nombre}».` + (vrSinMemoria ? ' Ojo: este navegador no deja guardarlos de forma permanente; usa «Exportar vistas».' : ' Para dejarlos fijos para todos: «Exportar vistas» y regenerar con --vistas.'));
+  }
+  if (!esMia(v)) return;
   Object.assign(v, datosVista(), { archivo: false }); guardarMis(); pintarRender(); msgV(`Cambios guardados en «${v.nombre}».`);
+};
+$('vr-orig').onclick = () => {
+  const v = vistaRender; if (!esFija(v)) return;
+  const o = opciones[actual]; delete ajustes[claveOp(o) + '|' + v.id]; guardarAjustes();
+  verRender((o.vistas_render || []).find(x => x.id === v.id)); msgV(`«${v.id} · ${v.nombre}» volvió a la cámara de la ficha.`);
 };
 $('vr-ren').onclick = () => {
   const v = vistaRender; if (!esMia(v)) return;
@@ -1588,11 +1629,12 @@ $('vr-si').onclick = () => {
   vistaRender = null; guardarMis(); pintarRender(); msgV(`Se eliminó «${v.nombre}».`);
 };
 $('vr-exp').onclick = () => {
-  if (!misVistas.length) return msgV('No hay vistas guardadas para exportar.');
+  const aj = Object.entries(ajustes).map(([k, a]) => { const i = k.lastIndexOf('|'); return { opcion: k.slice(0, i), id: k.slice(i + 1), ...a.datos, fecha: a.fecha }; });
+  if (!misVistas.length && !aj.length) return msgV('No hay vistas guardadas ni cámaras ajustadas para exportar.');
   const datos = { proyecto: M.proyecto?.nombre || 'Casa 2 pisos', exportado: new Date().toISOString().slice(0, 10),
-    vistas: misVistas.map(({ archivo, ...v }) => v) };
+    vistas: misVistas.map(({ archivo, ...v }) => v), ajustes: aj };
   bajarTexto(JSON.stringify(datos, null, 1), 'vistas_render.json');
-  msgV(`Exportadas ${misVistas.length} vistas a vistas_render.json. Para dejarlas fijas en el visor, guárdalo en proyecto/ y regenera con --vistas.`);
+  msgV(`Exportadas ${misVistas.length} vistas propias y ${aj.length} cámaras ajustadas a vistas_render.json. Para dejarlas fijas en el visor, guárdalo en proyecto/ y regenera con --vistas.`);
 };
 $('vr-imp').onclick = () => $('vr-file').click();
 $('vr-file').onchange = async e => {
@@ -1605,6 +1647,12 @@ $('vr-file').onchange = async e => {
       if (i >= 0) misVistas[i] = { ...v }; else misVistas.push({ ...v });
       vrBorradas = vrBorradas.filter(b => b !== v.id); n++;
     }
+    for (const a of (Array.isArray(d) ? [] : d.ajustes || [])) {       // cámaras ajustadas de las vistas de la ficha
+      const o = opciones.find(x => claveOp(x) === a.opcion), orig = o && (o.vistas_render || []).find(x => x.id === a.id);
+      if (!orig || !Array.isArray(a.cam)) continue;
+      const { opcion, id, fecha, ...datos } = a; ajustes[a.opcion + '|' + a.id] = { de: orig.cam, fecha, datos }; n++;
+    }
+    guardarAjustes();
     guardarMis(); pintarRender(); msgV(`Importadas ${n} vistas.`);
   } catch (err) { msgV('No se pudo leer el archivo: ' + err.message); }
   e.target.value = '';
