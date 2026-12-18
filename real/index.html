@@ -54,6 +54,12 @@
   #hud { position:fixed; top:12px; left:50%; transform:translateX(-50%); background:rgba(31,35,40,.86); color:#fff; padding:8px 14px;
          border-radius:10px; font-size:14px; display:none; z-index:4; text-align:center; pointer-events:none; white-space:nowrap; }
   #hud.baja { background:rgba(209,36,47,.92); }
+  #zoomf { position:fixed; right:14px; top:50%; transform:translateY(-50%); display:none; flex-direction:column; align-items:center; gap:6px; z-index:4; }
+  #zoomf button { width:44px; height:44px; border-radius:50%; border:1px solid rgba(255,255,255,.5); background:rgba(31,35,40,.72); color:#fff;
+                  font-size:22px; line-height:1; padding:0; cursor:pointer; touch-action:manipulation; }
+  #zoomf button:active { background:rgba(31,35,40,.95); }
+  #zoomf #zoomf-o { min-width:44px; padding:3px 0; border-radius:8px; background:rgba(31,35,40,.72); color:#fff; font-size:12px; text-align:center; cursor:pointer; }
+  #puntos .piso { width:100%; font-size:12px; color:var(--suave); margin:4px 0 0; }
   #hud small { display:block; opacity:.8; font-size:12px; }
   #ficha { position:fixed; right:12px; top:12px; width:260px; background:rgba(255,255,255,.97); border:1px solid var(--borde); border-radius:12px;
            padding:10px 12px; box-shadow:0 6px 24px rgba(0,0,0,.12); display:none; z-index:4; }
@@ -204,6 +210,11 @@
         <button id="m-recorrer">Recorrer</button>
       </div>
       <div id="tacto"></div>
+      <div id="rec-lente" style="display:none">
+        <div class="fila"><span style="width:58px" title="Ángulo de visión a lo ancho de la pantalla">Lente</span><input type="range" id="rl-lente" min="60" max="110" step="1" value="90"><output id="rl-lente-o">90°</output></div>
+        <div class="fila"><span style="width:58px">Zoom</span><button id="rl-menos" title="Alejar (tecla −)">−</button><output id="rl-zoom-o" style="min-width:44px;text-align:center">1,0×</output><button id="rl-mas" title="Acercar (tecla +)">+</button><button id="rl-uno" title="Volver a 1× (tecla 0)">1×</button></div>
+        <small style="color:var(--suave)">Lente: más grados = se ve más de la pieza. Zoom: acerca sin caminar (rueda del mouse, pellizco con dos dedos o + / −).</small>
+      </div>
     </div>
     <div class="seccion" id="sec-balcon" style="display:none"><b>Balcón</b>
       <div class="botones"><button id="bal-vidrio" class="activo">Vidrio</button><button id="bal-madera">Listones de madera</button></div>
@@ -274,6 +285,7 @@
 </div>
 
 <div id="hud"></div>
+<div id="zoomf"><button data-z="1" title="Acercar">+</button><div id="zoomf-o" title="Volver a 1×">1×</div><button data-z="-1" title="Alejar">−</button></div>
 <div id="ficha"><button class="x" id="ficha-x">✕</button><div id="ficha-c"></div></div>
 <div id="ayuda"></div>
 <div id="joy" title="Arrastra para caminar"><div id="joy-k"></div></div>
@@ -644,7 +656,7 @@ const esc = t => String(t).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;'
 function elegir(i) {
   actual = i;
   if (opciones[i].simulador && !capas.rasante) { capas.rasante = true; document.querySelector('[data-capa=rasante]').checked = true; }
-  aplicarCapas(); pintarOpciones(); if (modo === 'recorrer') asentar();
+  aplicarCapas(); pintarOpciones(); calcularPuntos(); if (modo === 'recorrer') asentar();
   if ($('vr-b')) { vistaRender = null; cerradas = new Set(); ocultarObjs([]); pintarRender(); }
   if (v2d) { cotas2D(); aplicarCapas(); }
 }
@@ -709,13 +721,83 @@ function ponerVista(p, t) {
 ponerVista(...VISTAS.General);
 
 // ------------------------------------------------------------------ recorrer
-const PUNTOS = [
-  ['Calle', 3.9, -1.2, 0, 0], ['Antejardín', 3.9, 2.4, 0, -60], ['Living', 6.3, 4.2, 0, 0], ['Pie escalera', 7.25, 9.4, 0, 0],
-  ['Llegada 2º piso', 6.4, 9.7, 2.75, 180], ['Sala', 5.5, 9.3, 2.75, -90], ['Dorm. principal', 5.55, 6.4, 2.75, -90],
-  ['Dorm. 2', 5.5, 11.6, 2.75, 90], ['Dorm. 3', 4.6, 7.6, 2.75, 120], ['Balcón', 5.7, 3.55, 2.75, 180], ['Patio', 5.2, 15.0, 0, 180],
-];
-$('puntos').innerHTML = PUNTOS.map((p, i) => `<button data-i="${i}">${p[0]}</button>`).join('');
+// «Ir a»: un punto por recinto, calculado de la ficha (sirve para cualquier casa).
+// La cámara entra por la puerta del recinto (0,55 m adentro) y mira a la esquina más lejana, como se fotografía un interior.
+// Cada puerta es del recinto de menos puertas que toca (el hall/sala no se queda con las puertas de los dormitorios);
+// si el recinto tiene puerta al exterior, entra por ella. Sin puerta propia: desde la esquina con la diagonal más larga.
+let PUNTOS = [];
+const capital = t => String(t).toLowerCase().replace(/(^|[\s(\/])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Del|La|El|Y)\b/g, w => w.toLowerCase());
+function puntoRecinto(r, puertas) {
+  const P = r.poly, n = P.length;
+  const cx = P.reduce((a, q) => a + q[0], 0) / n, cy = P.reduce((a, q) => a + q[1], 0) / n;
+  const lejos = (x, y) => P.reduce((m, q) => { const d = Math.hypot(q[0] - x, q[1] - y); return d > m.d ? { d, q } : m; }, { d: -1, q: P[0] });
+  let mejor = null;
+  for (const pu of puertas) {
+    const x = pu.cx + pu.nx * 0.55, y = pu.cy + pu.ny * 0.55;
+    if (!dentro([x, y], P)) continue;
+    const l = lejos(x, y), sc = l.d + (pu.ext ? 100 : 0);
+    if (!mejor || sc > mejor.sc) mejor = { sc, x, y, q: l.q };
+  }
+  if (!mejor) for (const a of P) {          // sin puerta propia: esquina con la diagonal más larga, 0,6 m hacia adentro
+    const dx = cx - a[0], dy = cy - a[1], L = Math.hypot(dx, dy) || 1;
+    const x = a[0] + dx / L * 0.6, y = a[1] + dy / L * 0.6;
+    if (!dentro([x, y], P)) continue;
+    const l = lejos(x, y);
+    if (!mejor || l.d > mejor.sc) mejor = { sc: l.d, x, y, q: l.q };
+  }
+  if (!mejor) return null;
+  const tx = mejor.q[0] * 0.75 + cx * 0.25 - mejor.x, ty = mejor.q[1] * 0.75 + cy * 0.25 - mejor.y;   // un poco hacia el centro: no mirar el rincón de frente
+  return [capital(r.nombre), mejor.x, mejor.y, r.z || 0, Math.atan2(-tx, ty) * 180 / Math.PI, r.piso];
+}
+function calcularPuntos() {
+  const op = opciones[actual], W = M.terreno.ancho, F = M.terreno.fondo;
+  const rec = [...M.recintos1, ...op.recintos];
+  const vistos = new Set(), puertas = [];
+  for (const v of [...(M.vanos1 || []), ...(op.vanos || [])]) {
+    if (v.t === 'ventana' || vistos.has(v.id + '|' + v.p)) continue;
+    vistos.add(v.id + '|' + v.p);
+    const m = (v.d + v.h) / 2, cx = v.eje === 'x' ? m : v.e, cy = v.eje === 'x' ? v.e : m;
+    for (const sg of [1, -1]) {
+      const nx = v.eje === 'y' ? sg : 0, ny = v.eje === 'x' ? sg : 0;
+      const r = rec.find(r => r.piso === v.p && dentro([cx + nx * 0.35, cy + ny * 0.35], r.poly));
+      if (r) puertas.push({ id: v.id, r, cx, cy, nx, ny, ext: !!v.ext && v.t === 'puerta' });
+    }
+  }
+  const nP = r => puertas.filter(p => p.r === r).length;
+  const area = r => r.area || 0;
+  const propias = r => puertas.filter(p => {
+    if (p.r !== r) return false;
+    if (p.ext) return true;
+    const otro = puertas.find(q => q.id === p.id && q.r !== r && q.r.piso === r.piso);
+    if (!otro) return true;
+    return nP(r) < nP(otro.r) || (nP(r) === nP(otro.r) && area(r) <= area(otro.r));
+  });
+  const pts = [['Calle', W / 2, -1.2, 0, 0, 0]];
+  const orden = r => (r.piso === 1 ? 0 : 100) + (/living|estar|sala/i.test(r.nombre) ? 0 : /estac/i.test(r.nombre) ? 50 : 10);
+  for (const r of [...rec].sort((a, b) => orden(a) - orden(b))) {
+    if (r.piso === 2 && !pts.some(p => p[5] === 2)) {        // la escalera, antes del 2º piso: de frente, desde el 1er piso
+      const E = M.escalera;
+      if (E) pts.push(['Escalera', (E.x0 + E.x1) / 2, E.y0 - 0.7, 0, 0, 1]);
+    }
+    const p = puntoRecinto(r, propias(r));
+    if (p) pts.push(p);
+  }
+  pts.push(['Patio', W / 2, F - 0.8, 0, 180, 0]);
+  const nombres = pts.map(p => p[0]);           // nombres repetidos (BAÑO en los dos pisos): se distinguen por el piso
+  for (const p of pts) if (nombres.filter(n => n === p[0]).length > 1) p[0] += p[5] === 2 ? ' (2º)' : ' (1º)';
+  PUNTOS = pts;
+  const grupo = { 0: 'Exterior', 1: '1er piso', 2: '2º piso' };
+  let ult = null, h = '';
+  for (const [i, p] of pts.entries()) {
+    const g = p[5] || 0;
+    if (g && g !== ult) h += `<div class="piso">${grupo[g]}</div>`;
+    if (g) ult = g;
+    h += `<button data-i="${i}">${esc(p[0])}</button>`;
+  }
+  $('puntos').innerHTML = h;
+}
 $('puntos').addEventListener('click', e => { const b = e.target.closest('button'); if (b) irA(PUNTOS[+b.dataset.i]); });
+calcularPuntos();
 
 const yo = { x: 3.9, z: 1.2, pie: 0, yaw: 0, pitch: -0.05, ojo: 1.6, libre: 9 };
 const rayo = new THREE.Raycaster();
@@ -736,7 +818,7 @@ function choca(x, z, dx, dz, pie, libre) {
   const sol = solidosVisibles();
   for (const h of [0.45, 1.1]) {
     if (h > libre - 0.05) continue;
-    rayo.set(new THREE.Vector3(x, pie + h, z), dir); rayo.far = largo + 0.25;
+    rayo.set(new THREE.Vector3(x, pie + h, z), dir); rayo.far = largo + 0.45;   // 45 cm: la cámara no se pega a muros ni muebles
     if (rayo.intersectObjects(sol, false).length) return true;
   }
   const nx = x + dx, nz = z + dz;
@@ -756,7 +838,7 @@ function asentar() {
 }
 function irA([, x, y, z, yawDeg]) {
   if (modo !== 'recorrer') ponerModo('recorrer');
-  yo.x = x; yo.z = -y; yo.pie = z; yo.yaw = yawDeg * Math.PI / 180; yo.pitch = -0.05;
+  yo.x = x; yo.z = -y; yo.pie = z; yo.yaw = yawDeg * Math.PI / 180; yo.pitch = -0.12;
   asentar();
 }
 const teclas = {};
@@ -795,7 +877,7 @@ function crearStick(base) {
 const joy = crearStick($('joy')), joy2 = crearStick($('joy2'));
 
 let arrastre = null;
-lienzo.addEventListener('pointerdown', e => { if (!arrastre) arrastre = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; });
+lienzo.addEventListener('pointerdown', e => { if (!arrastre && !pellizco) arrastre = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY }; });
 addEventListener('pointercancel', e => { if (arrastre && e.pointerId === arrastre.id) arrastre = null; });
 addEventListener('pointerup', e => {
   if (arrastre && e.pointerId !== arrastre.id) return;
@@ -803,12 +885,60 @@ addEventListener('pointerup', e => {
   arrastre = null;
 });
 addEventListener('pointermove', e => {
-  if (!arrastre || modo !== 'recorrer' || e.pointerId !== arrastre.id) return;
+  if (!arrastre || modo !== 'recorrer' || e.pointerId !== arrastre.id || pellizco) return;
   const k = TACTIL ? 0.006 : 0.004;
   yo.yaw -= (e.clientX - arrastre.x) * k;
   yo.pitch = Math.max(-1.3, Math.min(1.3, yo.pitch - (e.clientY - arrastre.y) * k));
   arrastre.x = e.clientX; arrastre.y = e.clientY;
 });
+
+// lente del recorrido: ángulo a lo ancho de la pantalla (igual en computador y teléfono, vertical u horizontal),
+// con tope de 100° en vertical para que el teléfono parado no se deforme. Zoom: acerca sin caminar (1× a 4×).
+const CLAVE_LENTE = 'pm-visor3d-lente';
+const rec = { lente: 90, zoom: 1 };
+try { const l = +localStorage.getItem(CLAVE_LENTE); if (l >= 60 && l <= 110) rec.lente = l; } catch (e) {}
+function lenteActiva() { return modo === 'recorrer' && !vistaRender && !v2d; }
+function aplicarLente() {
+  const asp = Math.max(0.2, camara.aspect || innerWidth / innerHeight);
+  const tH = Math.tan(rec.lente * Math.PI / 360) / rec.zoom;
+  const v = Math.min(100, 2 * Math.atan(tH / asp) * 180 / Math.PI);
+  ponerFov(v);
+  $('rl-lente').value = rec.lente; $('rl-lente-o').textContent = rec.lente + '°';
+  const z = coma(Math.round(rec.zoom * 10) / 10) + '×';
+  $('rl-zoom-o').textContent = z; $('zoomf-o').textContent = z;
+}
+function ponerZoom(z) { rec.zoom = Math.max(1, Math.min(4, z)); if (rec.zoom < 1.02) rec.zoom = 1; if (lenteActiva()) aplicarLente(); }
+function controlesLente() {
+  const on = lenteActiva();
+  $('rec-lente').style.display = on ? '' : 'none';
+  $('zoomf').style.display = on ? 'flex' : 'none';
+}
+$('rl-lente').addEventListener('input', e => { rec.lente = +e.target.value; try { localStorage.setItem(CLAVE_LENTE, rec.lente); } catch (er) {} if (lenteActiva()) aplicarLente(); });
+$('rl-mas').onclick = () => ponerZoom(rec.zoom * 1.25);
+$('rl-menos').onclick = () => ponerZoom(rec.zoom / 1.25);
+$('rl-uno').onclick = $('zoomf-o').onclick = () => ponerZoom(1);
+$('zoomf').addEventListener('click', e => { const b = e.target.closest('button'); if (b) ponerZoom(rec.zoom * (b.dataset.z === '1' ? 1.25 : 0.8)); });
+lienzo.addEventListener('wheel', e => { if (!lenteActiva()) return; e.preventDefault(); ponerZoom(rec.zoom * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || !lenteActiva()) return;
+  if (e.key === '+' || e.code === 'NumpadAdd') ponerZoom(rec.zoom * 1.25);
+  else if (e.key === '-' || e.code === 'NumpadSubtract') ponerZoom(rec.zoom / 1.25);
+  else if (e.key === '0' || e.code === 'Numpad0') ponerZoom(1);
+});
+// pellizco con dos dedos en la pantalla: zoom (mientras, el arrastre para mirar se suspende)
+const dedos = new Map(); let pellizco = null;
+lienzo.addEventListener('pointerdown', e => {
+  if (e.pointerType !== 'touch') return;
+  dedos.set(e.pointerId, [e.clientX, e.clientY]);
+  if (dedos.size === 2 && lenteActiva()) { const [a, b] = [...dedos.values()]; pellizco = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z: rec.zoom }; arrastre = null; }
+});
+addEventListener('pointermove', e => {
+  if (!dedos.has(e.pointerId)) return;
+  dedos.set(e.pointerId, [e.clientX, e.clientY]);
+  if (pellizco && dedos.size === 2) { const [a, b] = [...dedos.values()]; ponerZoom(pellizco.z * Math.hypot(a[0] - b[0], a[1] - b[1]) / pellizco.d); }
+});
+const soltarDedo = e => { dedos.delete(e.pointerId); if (dedos.size < 2) pellizco = null; };
+addEventListener('pointerup', soltarDedo); addEventListener('pointercancel', soltarDedo);
 
 let modo = 'orbitar';
 function ponerModo(m) {
@@ -822,15 +952,16 @@ function ponerModo(m) {
   $('joy').style.display = $('joy2').style.display = m === 'recorrer' && TACTIL ? 'block' : 'none';
   $('m-rapido').textContent = m === 'recorrer' ? 'Orbitar' : 'Recorrer';
   $('tacto').innerHTML = !TACTIL ? '' : m === 'recorrer'
-    ? 'En el teléfono: el stick izquierdo camina y el derecho mira (más lejos del centro, más rápido); también se mira arrastrando en la pantalla · «Ir a» salta a cada recinto.'
+    ? 'En el teléfono: el stick izquierdo camina y el derecho mira (más lejos del centro, más rápido); también se mira arrastrando en la pantalla · pellizca con dos dedos o usa + / − para el zoom · «Ir a» salta a cada recinto.'
     : 'En el teléfono: un dedo gira · dos dedos acercan y desplazan · toca un recinto para ver sus datos.';
   $('ayuda').innerHTML = m === 'recorrer'
-    ? '<b>Recorrer</b>: W A S D o flechas para caminar · Shift corre · arrastra para mirar · teclas 1 / 2 cambian la opción · M vuelve a orbitar'
+    ? '<b>Recorrer</b>: W A S D o flechas para caminar · Shift corre · arrastra para mirar · rueda o + / − para el zoom (0 vuelve a 1×) · teclas 1 / 2 cambian la opción · M vuelve a orbitar'
     : '<b>Orbitar</b>: arrastra para girar · rueda para acercar · botón derecho para desplazar · clic en un recinto para ver sus datos · 1 / 2 cambian la opción';
   if (m === 'recorrer') { camara.rotation.order = 'YXZ'; asentar();
-    if (innerWidth < innerHeight && !vistaRender) ponerFov(80); }   // teléfono vertical: lente más abierto para caminar
+    if (!vistaRender) aplicarLente(); }   // lente del recorrido (ángulo a lo ancho + zoom)
   else { vistaRender = null; cerradas = new Set(); ocultarObjs([]); ponerFov(55); orbita.maxPolarAngle = Math.PI * 0.495; if ($('vr-mis')) pintarRender();
     ponerVista(...VISTAS.General); }
+  controlesLente();
 }
 $('m-orbitar').onclick = () => ponerModo('orbitar');
 $('m-recorrer').onclick = () => ponerModo('recorrer');
@@ -2092,6 +2223,7 @@ function guiaEstilo() {
 function tamano() {
   const w = innerWidth, h = innerHeight;
   renderer.setSize(w, h, false); camara.aspect = w / h; camara.updateProjectionMatrix();
+  if (typeof rec !== 'undefined' && lenteActiva()) aplicarLente();
   if (v2d) encuadre2D(false);
 }
 addEventListener('resize', tamano); tamano();
